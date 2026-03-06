@@ -1,0 +1,81 @@
+name: Deploy __PACKAGE_NAME__
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/__PACKAGE_NAME__/**"
+  workflow_dispatch:
+
+env:
+  PACKAGE_PATH: packages/__PACKAGE_NAME__
+  SUBDOMAIN: __SUBDOMAIN__
+  DOMAIN: ${{ secrets.DOMAIN }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install Netlify CLI
+        run: bun add -g netlify-cli
+
+      - name: Install dependencies
+        run: |
+          cd $PACKAGE_PATH
+          bun install
+
+      - name: Build project
+        run: |
+          cd $PACKAGE_PATH
+          bun run build
+
+      - name: Get or Create Netlify site
+        run: |
+          SITE_NAME="${SUBDOMAIN}-embark"
+
+          EXISTING=$(curl -s "https://api.netlify.com/api/v1/sites/${SITE_NAME}.netlify.app" \
+            -H "Authorization: Bearer ${{ secrets.NETLIFY_TOKEN }}")
+
+          SITE_ID=$(echo "$EXISTING" | jq -r '.id // empty')
+          SITE_URL=$(echo "$EXISTING" | jq -r '.url // empty')
+
+          if [ -n "$SITE_ID" ] && [ "$SITE_ID" != "null" ] && [ "$SITE_ID" != "" ]; then
+            echo "✓ Site already exists: $SITE_ID"
+          else
+            echo "Creating new site..."
+
+            RESPONSE=$(curl -s -X POST "https://api.netlify.com/api/v1/sites" \
+              -H "Authorization: Bearer ${{ secrets.NETLIFY_TOKEN }}" \
+              -H "Content-Type: application/json" \
+              -d "{
+                \"name\": \"${SITE_NAME}\"
+              }")
+
+            echo "$RESPONSE"
+
+            SITE_ID=$(echo "$RESPONSE" | jq -r '.id')
+            SITE_URL=$(echo "$RESPONSE" | jq -r '.url')
+
+            echo "✓ Site created: $SITE_ID"
+          fi
+
+          echo "SITE_ID=$SITE_ID" >> $GITHUB_ENV
+          echo "SITE_URL=$SITE_URL" >> $GITHUB_ENV
+
+      - name: Deploy to Netlify
+        run: |
+          netlify deploy \
+            --dir=$PACKAGE_PATH/dist \
+            --site $SITE_ID \
+            --auth ${{ secrets.NETLIFY_TOKEN }} \
+            --prod \
+            --no-build
